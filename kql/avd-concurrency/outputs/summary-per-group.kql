@@ -1,0 +1,25 @@
+// Source: https://dont-panic.run/how-many-avd-session-hosts-do-you-really-need-at-the-same-time/
+// Not a standalone query. In 03-concurrency-per-hour.kql, replace the two lines under
+// "Output: hourly series for export" with this block.
+
+// ---------- Output: one row per group ----------
+let activeHours = hourly
+    | where HostsNeededMax > 0
+    | summarize P99 = percentile(HostsNeededMax, 99),
+                P95 = percentile(HostsNeededMax, 95),
+                ActiveAvg = round(avg(HostsNeededAvg), 1)
+        by Group;
+hourly
+| summarize PeakHostsNeeded = max(HostsNeededMax),
+            WeekdayDaytimeAvg = round(avgif(HostsNeededMax, Weekday between (1 .. 5) and LocalHour between (daytimeFrom .. daytimeTo)), 1),
+            PeakHostsInUse = max(HostsInUseMax),
+            PeakSessions = max(SessionsMax),
+            ActiveHours = countif(HostsNeededMax > 0),
+            TotalHours = count(),
+            FirstHour = min(LocalTime),
+            LastHour = max(LocalTime)
+    by Group, HostPools, PoolTypes
+| lookup kind=leftouter activeHours on Group
+| project Group, HostPools, PoolTypes, PeakHostsNeeded, P99, P95, WeekdayDaytimeAvg, ActiveAvg,
+          PeakHostsInUse, PeakSessions, ActiveHours, TotalHours, FirstHour, LastHour
+| order by Group asc

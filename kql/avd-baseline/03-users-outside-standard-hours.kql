@@ -1,0 +1,42 @@
+// Source: https://dont-panic.run/baselining-an-avd-workload-for-nerdio-autoscale-and-the-nerdio-modeler/
+
+// ---------- Query 3: users who work outside the standard hours ----------
+// Modeler: Some users work outside standard hours (percent of users, average additional hours per user per day)
+let lookback = 30d;
+let timeZone = "Europe/Amsterdam";
+let workStart = 8; // first local hour of the standard working day
+let workEnd = 18; // the working day ends at this hour (18 = up to 18:00)
+let minDaysOutside = 4; // a user counts when they work outside the standard hours on at least this many days
+let bucket = 15m;
+let maxOpenConnection = 8h;
+let windowEnd = now();
+let quarters = materialize(
+    WVDConnections
+    | where TimeGenerated > ago(lookback)
+    | extend HostPool = tolower(tostring(split(_ResourceId, "/")[-1]))
+    | summarize ConnectedAt = minif(TimeGenerated, State == "Connected"),
+                ClosedAt = maxif(TimeGenerated, State == "Completed")
+        by CorrelationId, UserName, HostPool
+    | where isnotnull(ConnectedAt)
+    | extend ClosedAt = min_of(coalesce(ClosedAt, ConnectedAt + maxOpenConnection), windowEnd)
+    | mv-expand Quarter = range(bin(ConnectedAt, bucket), bin(ClosedAt, bucket), bucket) to typeof(datetime)
+    | extend LocalTime = datetime_utc_to_local(Quarter, timeZone)
+    | extend LocalDay = startofday(LocalTime), Weekday = toint(dayofweek(LocalTime) / 1d), LocalHour = hourofday(LocalTime)
+    | extend Outside = not(Weekday between (1 .. 5) and LocalHour >= workStart and LocalHour < workEnd)
+    | summarize by HostPool, UserName, LocalDay, Quarter, Outside
+);
+let outsideUsers = quarters
+    | where Outside
+    | summarize ExtraHours = count() * (bucket / 1h) by HostPool, UserName, LocalDay
+    | summarize DaysOutside = count(), AvgExtraHours = avg(ExtraHours) by HostPool, UserName
+    | where DaysOutside >= minDaysOutside
+    | summarize UsersOutsideHours = count(),
+                AvgExtraHoursPerUserDay = round(avg(AvgExtraHours), 2)
+        by HostPool;
+quarters
+| summarize TotalUsers = array_length(make_set(UserName)) by HostPool
+| lookup kind=leftouter outsideUsers on HostPool
+| extend UsersOutsideHours = coalesce(UsersOutsideHours, 0)
+| extend PercentOfUsers = round(100.0 * UsersOutsideHours / TotalUsers, 1)
+| project HostPool, TotalUsers, UsersOutsideHours, PercentOfUsers, AvgExtraHoursPerUserDay
+| order by HostPool asc

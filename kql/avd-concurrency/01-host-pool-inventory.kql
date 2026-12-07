@@ -1,0 +1,17 @@
+// Source: https://dont-panic.run/how-many-avd-session-hosts-do-you-really-need-at-the-same-time/
+
+// Inventory: which host pools log connections, and what kind of pools they are
+let lookback = 90d;
+WVDConnections
+| where TimeGenerated > ago(lookback)
+| extend HostPool = tolower(tostring(split(_ResourceId, "/")[-1]))
+| summarize FirstRecord = min(TimeGenerated),
+            LastRecord = max(TimeGenerated),
+            Connections = countif(State == "Connected"),
+            Users = array_length(make_set(UserName)),
+            SessionHosts = array_length(make_set_if(tolower(SessionHostName), isnotempty(SessionHostName))),
+            PoolType = take_anyif(SessionHostPoolType, isnotempty(SessionHostPoolType)),
+            ConnectionTypes = strcat_array(array_sort_asc(make_set_if(ConnectionType, isnotempty(ConnectionType))), ", "),
+            ExampleVmId = take_anyif(SessionHostAzureVmId, isnotempty(SessionHostAzureVmId))
+    by HostPool
+| order by HostPool asc

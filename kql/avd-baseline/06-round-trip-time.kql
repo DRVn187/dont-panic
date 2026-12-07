@@ -1,0 +1,17 @@
+// Source: https://dont-panic.run/baselining-an-avd-workload-for-nerdio-autoscale-and-the-nerdio-modeler/
+
+// ---------- Query 6: round-trip time per host pool ----------
+// Guard rail: shows whether a different region or network path changes the experience
+let lookback = 30d;
+let connectionPool = WVDConnections
+    | where TimeGenerated > ago(lookback)
+    | summarize by CorrelationId, HostPool = tolower(tostring(split(_ResourceId, "/")[-1]));
+WVDConnectionNetworkData
+| where TimeGenerated > ago(lookback)
+| lookup kind=inner connectionPool on CorrelationId
+| summarize Connections = array_length(make_set(CorrelationId)),
+            RttP50 = percentile(EstRoundTripTimeInMs, 50),
+            RttP90 = percentile(EstRoundTripTimeInMs, 90),
+            BandwidthP10KBps = percentile(EstAvailableBandwidthKBps, 10)
+    by HostPool
+| order by HostPool asc

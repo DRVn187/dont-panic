@@ -1,0 +1,44 @@
+// Source: https://dont-panic.run/baselining-an-avd-workload-for-nerdio-autoscale-and-the-nerdio-modeler/
+
+// ---------- Query 2: the working day per local hour ----------
+// Auto-scale: Work Days, Start of Work Hours, Host to be Active by Start of Work Hours, Min Active Host Capacity
+// Modeler: Work hours
+let lookback = 30d;
+let timeZone = "Europe/Amsterdam";
+let bucket = 15m;
+let maxOpenConnection = 8h;
+let windowEnd = now();
+let sessions = materialize(
+    WVDConnections
+    | where TimeGenerated > ago(lookback)
+    | extend HostPool = tolower(tostring(split(_ResourceId, "/")[-1]))
+    | summarize ConnectedAt = minif(TimeGenerated, State == "Connected"),
+                ClosedAt = maxif(TimeGenerated, State == "Completed")
+        by CorrelationId, UserName, HostPool
+    | where isnotnull(ConnectedAt)
+    | extend ClosedAt = min_of(coalesce(ClosedAt, ConnectedAt + maxOpenConnection), windowEnd)
+);
+let logons = sessions
+    | summarize Logons = count() by HostPool, Quarter = bin(ConnectedAt, bucket);
+let perDayHour = materialize(
+    sessions
+    | mv-expand Quarter = range(bin(ConnectedAt, bucket), bin(ClosedAt, bucket), bucket) to typeof(datetime)
+    | summarize Sessions = array_length(make_set(UserName)) by HostPool, Quarter
+    | join kind=leftouter logons on HostPool, Quarter
+    | extend Logons = coalesce(Logons, 0)
+    | extend LocalTime = datetime_utc_to_local(Quarter, timeZone)
+    | extend LocalDay = startofday(LocalTime), Weekday = toint(dayofweek(LocalTime) / 1d), LocalHour = hourofday(LocalTime)
+    | where Weekday between (1 .. 5)
+    | summarize PeakSessions = max(Sessions), Logons = sum(Logons), PeakLogonsPerQuarter = max(Logons)
+        by HostPool, LocalDay, LocalHour
+);
+let poolDays = perDayHour | summarize WorkingDays = array_length(make_set(LocalDay)) by HostPool;
+perDayHour
+| summarize SumPeakSessions = sum(PeakSessions), MaxPeakSessions = max(PeakSessions),
+            SumLogons = sum(Logons), MaxLogonsPerQuarter = max(PeakLogonsPerQuarter)
+    by HostPool, LocalHour
+| lookup kind=inner poolDays on HostPool
+| extend AvgPeakSessions = round(todouble(SumPeakSessions) / WorkingDays, 1),
+         AvgLogonsPerHour = round(todouble(SumLogons) / WorkingDays, 1)
+| project HostPool, LocalHour, WorkingDays, AvgPeakSessions, MaxPeakSessions, AvgLogonsPerHour, MaxLogonsPerQuarter
+| order by HostPool asc, LocalHour asc

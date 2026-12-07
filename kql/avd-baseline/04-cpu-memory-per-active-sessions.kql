@@ -1,0 +1,27 @@
+// Source: https://dont-panic.run/baselining-an-avd-workload-for-nerdio-autoscale-and-the-nerdio-modeler/
+
+// ---------- Query 4: CPU and memory per number of active sessions ----------
+// Auto-scale: Average active sessions, CPU usage, RAM usage thresholds. Modeler: Maximum users per vCPU
+let lookback = 30d;
+let hostToPool = WVDConnections
+    | where TimeGenerated > ago(lookback) and isnotempty(SessionHostName)
+    | summarize by Host = tolower(tostring(split(SessionHostName, ".")[0])), HostPool = tolower(tostring(split(_ResourceId, "/")[-1]));
+Perf
+| where TimeGenerated > ago(lookback)
+| where (ObjectName =~ "Processor Information" and CounterName =~ "% Processor Time" and InstanceName =~ "_Total")
+    or (ObjectName =~ "Memory" and CounterName =~ "% Committed Bytes In Use")
+    or (ObjectName =~ "Terminal Services" and CounterName =~ "Active Sessions")
+| extend Host = tolower(tostring(split(Computer, ".")[0]))
+| summarize CpuPercent = avgif(CounterValue, CounterName =~ "% Processor Time"),
+            MemCommitPercent = avgif(CounterValue, CounterName =~ "% Committed Bytes In Use"),
+            ActiveSessions = maxif(CounterValue, CounterName =~ "Active Sessions")
+    by Host, TimeBin = bin(TimeGenerated, 5m)
+| where isnotnull(CpuPercent) and isnotnull(ActiveSessions)
+| lookup kind=inner hostToPool on Host
+| extend ActiveSessions = toint(ActiveSessions)
+| summarize Samples = count(),
+            CpuP50 = round(percentile(CpuPercent, 50), 1),
+            CpuP95 = round(percentile(CpuPercent, 95), 1),
+            MemCommitP95 = round(percentile(MemCommitPercent, 95), 1)
+    by HostPool, ActiveSessions
+| order by HostPool asc, ActiveSessions asc

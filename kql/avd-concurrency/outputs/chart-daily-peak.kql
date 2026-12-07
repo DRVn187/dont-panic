@@ -1,0 +1,9 @@
+// Source: https://dont-panic.run/how-many-avd-session-hosts-do-you-really-need-at-the-same-time/
+// Not a standalone query. In 03-concurrency-per-hour.kql, replace the two lines under
+// "Output: hourly series for export" with this block.
+
+// ---------- Output: chart of the daily peak ----------
+hourly
+| summarize DailyPeak = max(HostsNeededMax) by LocalDate, Group
+| order by LocalDate asc
+| render timechart

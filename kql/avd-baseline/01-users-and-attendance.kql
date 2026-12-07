@@ -1,0 +1,31 @@
+// Source: https://dont-panic.run/baselining-an-avd-workload-for-nerdio-autoscale-and-the-nerdio-modeler/
+
+// ---------- Query 1: users and attendance per host pool ----------
+// Modeler: Total number of users in this host pool, Absent users percent
+let lookback = 30d;
+let timeZone = "Europe/Amsterdam";
+let connected = materialize(
+    WVDConnections
+    | where TimeGenerated > ago(lookback) and State == "Connected"
+    | extend HostPool = tolower(tostring(split(_ResourceId, "/")[-1])),
+             LocalDay = startofday(datetime_utc_to_local(TimeGenerated, timeZone))
+    | extend Weekday = toint(dayofweek(LocalDay) / 1d)
+    | project HostPool, UserName, LocalDay, Weekday, SessionHostPoolType, ConnectionType
+);
+let totals = connected
+    | summarize TotalUsers = array_length(make_set(UserName)),
+                PoolType = take_anyif(SessionHostPoolType, isnotempty(SessionHostPoolType)),
+                ConnectionTypes = strcat_array(array_sort_asc(make_set_if(ConnectionType, isnotempty(ConnectionType))), ", ")
+        by HostPool;
+let workdays = connected
+    | where Weekday between (1 .. 5)
+    | summarize DayUsers = array_length(make_set(UserName)) by HostPool, LocalDay
+    | summarize WorkingDaysMeasured = count(),
+                AvgDailyUsers = round(avg(DayUsers), 1),
+                MaxDailyUsers = max(DayUsers)
+        by HostPool;
+totals
+| lookup kind=leftouter workdays on HostPool
+| extend AbsentPercent = round(100.0 * (1 - AvgDailyUsers / TotalUsers), 1)
+| project HostPool, PoolType, ConnectionTypes, TotalUsers, WorkingDaysMeasured, AvgDailyUsers, MaxDailyUsers, AbsentPercent
+| order by HostPool asc

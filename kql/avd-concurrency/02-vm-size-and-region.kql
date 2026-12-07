@@ -1,0 +1,11 @@
+// Source: https://dont-panic.run/how-many-avd-session-hosts-do-you-really-need-at-the-same-time/
+// Run this one in Azure Resource Graph Explorer, not in Log Analytics
+
+resources
+| where type =~ "microsoft.compute/virtualmachines"
+| project VmName = name,
+          VmId = tostring(properties.vmId),
+          Region = location,
+          VmSize = tostring(properties.hardwareProfile.vmSize),
+          resourceGroup
+| order by VmName asc

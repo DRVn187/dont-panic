@@ -1,0 +1,83 @@
+// Source: https://dont-panic.run/how-many-avd-session-hosts-do-you-really-need-at-the-same-time/
+
+// =====================================================================
+// AVD concurrency: how many session hosts are really in use at the same time
+// Source: WVDConnections (AVD diagnostic setting, category Connections)
+// Output: one row per group per hour, including hours without sessions
+// =====================================================================
+
+// ---------- Parameters ----------
+let lookback = 90d; // how far back; the table retention is the real limit
+let bucket = 15m; // measuring resolution, must divide one hour
+let lingerAfterClose = 0h; // time a host stays occupied after a disconnect (your disconnect timeout)
+let maxOpenConnection = 8h; // cut-off for connections without a Completed record
+let defaultTimeZone = "Europe/Amsterdam"; // local time for the day and hour columns
+let defaultSessionsPerHost = 1; // max sessions per host for pools not listed in 'groups'
+let daytimeFrom = 9; // first local hour of the working day (for the summary)
+let daytimeTo = 16; // last local hour of the working day (16 = 16:00 to 16:59)
+let onlyHostPools = dynamic([]); // empty = all host pools, or e.g. dynamic(["hp-pool-a","hp-pool-b"])
+
+// Optional: merge host pools into one group, for example all pools with the same VM size in the same region.
+// Host pools that are not listed become a group of their own, named after the host pool.
+let groups = datatable(HostPool:string, Group:string, SessionsPerHost:int, TimeZone:string) [
+    // "hp-pool-a", "WEU NV12", 1, "Europe/Amsterdam",
+    // "hp-pool-b", "WEU NV12", 1, "Europe/Amsterdam",
+];
+
+// ---------- Connections ----------
+let windowEnd = now();
+let firstRecord = toscalar(WVDConnections | where TimeGenerated > ago(lookback) | summarize min(TimeGenerated));
+let windowStart = bin(max_of(windowEnd - lookback, firstRecord), 1h);
+let connections = materialize(
+    WVDConnections
+    | where TimeGenerated > windowStart
+    | extend HostPool = tolower(tostring(split(_ResourceId, "/")[-1]))
+    | where array_length(onlyHostPools) == 0 or HostPool in~ (onlyHostPools)
+    | summarize ConnectedAt = minif(TimeGenerated, State == "Connected"),
+                ClosedAt = maxif(TimeGenerated, State == "Completed"),
+                SessionHost = take_anyif(tolower(SessionHostName), isnotempty(SessionHostName)),
+                PoolType = take_anyif(SessionHostPoolType, isnotempty(SessionHostPoolType))
+        by CorrelationId, UserName, HostPool
+    | where isnotnull(ConnectedAt)
+    | lookup kind=leftouter (groups | extend HostPool = tolower(HostPool)) on HostPool
+    | extend Group = iff(isempty(Group), HostPool, Group),
+             SessionsPerHost = coalesce(SessionsPerHost, defaultSessionsPerHost),
+             TimeZone = iff(isempty(TimeZone), defaultTimeZone, TimeZone),
+             ClosedAt = min_of(coalesce(ClosedAt, ConnectedAt + maxOpenConnection) + lingerAfterClose, windowEnd)
+);
+let groupInfo = connections
+    | summarize HostPools = strcat_array(array_sort_asc(make_set(HostPool)), ", "),
+                PoolTypes = strcat_array(array_sort_asc(make_set_if(PoolType, isnotempty(PoolType))), ", "),
+                TimeZone = take_any(TimeZone)
+        by Group;
+
+// ---------- Per quarter hour, then per hour ----------
+let hourly = materialize(connections
+    | mv-expand Moment = range(bin(ConnectedAt, bucket), bin(ClosedAt, bucket), bucket) to typeof(datetime)
+    | summarize Sessions = array_length(make_set(UserName)),
+                HostsInUse = array_length(make_set_if(SessionHost, isnotempty(SessionHost)))
+        by Group, HostPool, SessionsPerHost, Moment
+    | extend HostsNeeded = toint(ceiling(todouble(Sessions) / SessionsPerHost))
+    | summarize Sessions = sum(Sessions), HostsInUse = sum(HostsInUse), HostsNeeded = sum(HostsNeeded)
+        by Group, Moment
+    | make-series SessionsMax = max(Sessions) default = 0,
+                  HostsInUseMax = max(HostsInUse) default = 0,
+                  HostsNeededMax = max(HostsNeeded) default = 0,
+                  HostsNeededSum = sum(HostsNeeded) default = 0
+        on Moment from windowStart to windowEnd step 1h by Group
+    | mv-expand Moment to typeof(datetime), SessionsMax to typeof(int), HostsInUseMax to typeof(int),
+                HostsNeededMax to typeof(int), HostsNeededSum to typeof(real)
+    | lookup kind=leftouter groupInfo on Group
+    | extend LocalTime = datetime_utc_to_local(Moment, TimeZone)
+    | extend LocalDate = startofday(LocalTime),
+             ExcelDate = toint((startofday(LocalTime) - datetime(1899-12-30)) / 1d),
+             Weekday = toint(dayofweek(LocalTime) / 1d),
+             LocalHour = hourofday(LocalTime),
+             HostsNeededAvg = round(HostsNeededSum / (1h / bucket), 2)
+    | project Group, HostPools, PoolTypes, TimeZone, Moment, LocalTime, LocalDate, ExcelDate, Weekday, LocalHour,
+              SessionsMax, HostsInUseMax, HostsNeededMax, HostsNeededAvg
+);
+
+// ---------- Output: hourly series for export ----------
+hourly
+| order by Group asc, Moment asc

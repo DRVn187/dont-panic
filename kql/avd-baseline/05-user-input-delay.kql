@@ -1,0 +1,22 @@
+// Source: https://dont-panic.run/baselining-an-avd-workload-for-nerdio-autoscale-and-the-nerdio-modeler/
+
+// ---------- Query 5: user input delay per local hour ----------
+// Guard rail for the session density you choose
+let lookback = 30d;
+let timeZone = "Europe/Amsterdam";
+let hostToPool = WVDConnections
+    | where TimeGenerated > ago(lookback) and isnotempty(SessionHostName)
+    | summarize by Host = tolower(tostring(split(SessionHostName, ".")[0])), HostPool = tolower(tostring(split(_ResourceId, "/")[-1]));
+Perf
+| where TimeGenerated > ago(lookback)
+| where ObjectName =~ "User Input Delay per Session" and CounterName =~ "Max Input Delay"
+| where InstanceName !in~ ("Max", "Average", "_Total")
+| extend Host = tolower(tostring(split(Computer, ".")[0]))
+| lookup kind=inner hostToPool on Host
+| extend LocalHour = hourofday(datetime_utc_to_local(TimeGenerated, timeZone))
+| summarize Samples = count(),
+            InputDelayP50 = round(percentile(CounterValue, 50), 0),
+            InputDelayP95 = round(percentile(CounterValue, 95), 0),
+            PercentPoorOrBad = round(100.0 * countif(CounterValue >= 500) / count(), 2)
+    by HostPool, LocalHour
+| order by HostPool asc, LocalHour asc

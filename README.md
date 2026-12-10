@@ -34,6 +34,21 @@ Folder: [kql/avd-baseline](kql/avd-baseline)
 | [05-user-input-delay.kql](kql/avd-baseline/05-user-input-delay.kql) | User input delay per local hour |
 | [06-round-trip-time.kql](kql/avd-baseline/06-round-trip-time.kql) | Round-trip time and bandwidth per host pool |
 
+## How many AVD users do you really have?
+
+Post: [Named users lie: find your real AVD numbers with two KQL queries](https://dont-panic.run/avd-mau-peak-concurrent-users-kql/)
+
+Folder: [kql/avd-user-counts](kql/avd-user-counts)
+
+| File | What it returns |
+| --- | --- |
+| [01-active-users-30-and-90-days.kql](kql/avd-user-counts/01-active-users-30-and-90-days.kql) | Unique active users over the last 30 days (MAU) and the last 90 days |
+| [02-active-users-per-30-day-window.kql](kql/avd-user-counts/02-active-users-per-30-day-window.kql) | MAU per 30-day window over the last 90 days |
+| [03-peak-concurrent-users.kql](kql/avd-user-counts/03-peak-concurrent-users.kql) | Peak concurrent users over the last 30 and 90 days |
+| [04-peak-concurrent-users-per-host-pool.kql](kql/avd-user-counts/04-peak-concurrent-users-per-host-pool.kql) | Peak concurrent users per host pool over the last 30 and 90 days, with the moment of the peak |
+
+These queries look back 90 days, so set the retention of `WVDConnections` to 90 days or more. Times in these queries are UTC.
+
 ## Before you run them
 
 - The Log Analytics queries read `WVDConnections`, and some also `WVDConnectionNetworkData` or `Perf`. Those tables only fill after you switch on the host pool diagnostic settings and the AVD Insights data collection rule.

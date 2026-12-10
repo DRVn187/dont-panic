@@ -1,0 +1,25 @@
+// Peak concurrent AVD users per host pool over the last 30 and 90 days, with the moment of the 90-day peak
+// Post: https://dont-panic.run/avd-mau-peak-concurrent-users-kql/
+// Same method as 03-peak-concurrent-users.kql. The host pool name comes from _ResourceId.
+// PeakMoment90d is the start of the 5-minute slot, in UTC.
+let slot = 5m;          // size of each time slot
+let maxSession = 24h;   // cap for connections without a Completed record
+WVDConnections
+| where TimeGenerated > ago(90d)
+| where State in ("Connected", "Completed")
+| summarize
+    Start    = min(iff(State == "Connected", TimeGenerated, datetime(null))),
+    End      = max(iff(State == "Completed", TimeGenerated, datetime(null))),
+    UserName = take_any(UserName),
+    HostPool = take_any(tostring(split(_ResourceId, "/")[8]))
+    by CorrelationId
+| where isnotnull(Start)
+| extend End = iff(isnull(End) or End < Start, min_of(now(), Start + maxSession), End)
+| mv-expand Slot = range(bin(Start, slot), End, slot) to typeof(datetime)
+| summarize ConcurrentUsers = dcount(UserName, 4) by HostPool, Slot
+| summarize
+    PeakCC_30d = maxif(ConcurrentUsers, Slot > ago(30d)),
+    arg_max(ConcurrentUsers, Slot)
+    by HostPool
+| project HostPool, PeakCC_30d, PeakCC_90d = ConcurrentUsers, PeakMoment90d = Slot
+| order by PeakCC_90d desc

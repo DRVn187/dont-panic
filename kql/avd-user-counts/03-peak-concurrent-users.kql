@@ -1,0 +1,24 @@
+// Peak concurrent AVD users over the last 30 and the last 90 days
+// Post: https://dont-panic.run/avd-mau-peak-concurrent-users-kql/
+// Rebuilds each connection from its Connected and Completed records (per CorrelationId),
+// spreads it over 5-minute slots and counts unique users per slot.
+// A user counts in a slot if connected at any moment in it, so the peak leans slightly high.
+// Disconnected sessions that still sit on a host are not counted.
+// To see when the peak happened, replace the last summarize with: top 10 by ConcurrentUsers (Slot is UTC).
+let slot = 5m;          // size of each time slot
+let maxSession = 24h;   // cap for connections without a Completed record
+WVDConnections
+| where TimeGenerated > ago(90d)
+| where State in ("Connected", "Completed")
+| summarize
+    Start    = min(iff(State == "Connected", TimeGenerated, datetime(null))),
+    End      = max(iff(State == "Completed", TimeGenerated, datetime(null))),
+    UserName = take_any(UserName)
+    by CorrelationId
+| where isnotnull(Start)
+| extend End = iff(isnull(End) or End < Start, min_of(now(), Start + maxSession), End)
+| mv-expand Slot = range(bin(Start, slot), End, slot) to typeof(datetime)
+| summarize ConcurrentUsers = dcount(UserName, 4) by Slot
+| summarize
+    PeakCC_30d = maxif(ConcurrentUsers, Slot > ago(30d)),
+    PeakCC_90d = max(ConcurrentUsers)

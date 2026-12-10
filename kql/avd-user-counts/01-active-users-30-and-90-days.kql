@@ -1,0 +1,11 @@
+// Unique active AVD users over the last 30 days (MAU) and the last 90 days
+// Post: https://dont-panic.run/avd-mau-peak-concurrent-users-kql/
+// Table: WVDConnections. Set its retention to 90 days or more, otherwise the 90-day number only covers 30 days.
+// Only Connected records count, so attempts that never became a working connection are left out.
+// dcount accuracy level 4 gives about 0.2% estimation error.
+WVDConnections
+| where TimeGenerated > ago(90d)
+| where State == "Connected"
+| summarize
+    MAU_30d   = dcountif(UserName, TimeGenerated > ago(30d), 4),
+    Users_90d = dcount(UserName, 4)

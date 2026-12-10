@@ -1,0 +1,9 @@
+// MAU per 30-day window over the last 90 days: three windows that end now
+// Post: https://dont-panic.run/avd-mau-peak-concurrent-users-kql/
+// If the three values are close, the 30-day MAU is a safe number to work with.
+// WindowStart is in UTC.
+WVDConnections
+| where TimeGenerated > ago(90d)
+| where State == "Connected"
+| summarize MAU = dcount(UserName, 4) by WindowStart = bin_at(TimeGenerated, 30d, now())
+| order by WindowStart asc

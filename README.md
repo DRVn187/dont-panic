@@ -54,6 +54,8 @@ These queries look back 90 days, so set the retention of `WVDConnections` to 90 
 - The Log Analytics queries read `WVDConnections`, and some also `WVDConnectionNetworkData` or `Perf`. Those tables only fill after you switch on the host pool diagnostic settings and the AVD Insights data collection rule.
 - The time zone is set to `Europe/Amsterdam`. Change it at the top of the query if you are somewhere else.
 
+
 ## License
 
 [MIT](LICENSE)
+
